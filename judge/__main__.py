@@ -2,9 +2,11 @@
 
     python -m judge runs/<run_id>              measure a run, write result.json
     python -m judge runs/<run_id> --no-write   measure without touching disk
+    python -m judge runs/<run_id> --with-quality   also transcribe and check answers
     python -m judge --gate-a                   run Gate A against the fixtures
 
-Nothing here reaches the network or reads a credential. That is the point: the
+Nothing here reads a credential, and nothing reaches the network except the first
+--with-quality run, which downloads the speech model. That is the point: the
 numbers we publish must be re-derivable by anyone holding the artifacts.
 """
 
@@ -17,6 +19,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .measure import ANALYZER_VERSION, analyze_run
+from .summary import build_report
 
 
 def _print_table(results) -> None:
@@ -45,6 +48,23 @@ def _print_table(results) -> None:
                 reasons[r.discard_reason] = reasons.get(r.discard_reason, 0) + 1
         for reason, n in sorted(reasons.items(), key=lambda kv: -kv[1]):
             print(f"  discarded {n:>4}  {reason}")
+
+
+def _print_quality(results, *, requested: bool) -> None:
+    """Answer-check figures, for runs that have been transcribed."""
+    report = build_report(results, results[0].vendor, results[0].run_id, {})
+    if "answer_n" not in report:
+        if requested:
+            print("\nanswer check: no turns could be scored")
+        return
+    print(f"\nanswers correct  {report['answer_accuracy']:.1%} "
+          f"of {report['answer_n']} turns")
+    if "filler_stall_rate" in report:
+        print(f"filler stalls    {report['filler_stall_rate']:.1%} "
+              f"of {report['filler_stall_n']} correct answers")
+    if "ttma_ms" in report:
+        ttma = report["ttma_ms"]
+        print(f"time to answer   p50 {ttma['p50']:.1f} ms, p95 {ttma['p95']:.1f} ms")
 
 
 def _gate_a() -> int:
@@ -331,6 +351,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="emit results as JSON instead of a table")
     parser.add_argument("--gate-a", action="store_true",
                         help="validate the analyzer against the synthetic fixtures")
+    parser.add_argument("--with-quality", action="store_true",
+                        help="transcribe far channel and score expect_keywords / filler-stalls")
     args = parser.parse_args(argv)
 
     if args.gate_a:
@@ -342,7 +364,21 @@ def main(argv: list[str] | None = None) -> int:
         print(f"not a directory: {args.run_dir}", file=sys.stderr)
         return 2
 
-    results = analyze_run(args.run_dir, write=not args.no_write)
+    transcriber = None
+    if args.with_quality:
+        from . import quality
+
+        # Loaded before measuring, so a missing dependency fails with nothing
+        # half-written.
+        try:
+            quality.load_model()
+        except Exception as exc:  # not installed, or the download failed
+            print(f"cannot load the speech model: {exc}", file=sys.stderr)
+            return 2
+        transcriber = quality.transcribe
+
+    results = analyze_run(args.run_dir, write=not args.no_write,
+                          transcriber=transcriber)
     if not results:
         print(f"no call directories under {args.run_dir}", file=sys.stderr)
         return 1
@@ -351,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps([asdict(r) for r in results], indent=2, sort_keys=True))
     else:
         _print_table(results)
+        _print_quality(results, requested=args.with_quality)
     return 0
 
 

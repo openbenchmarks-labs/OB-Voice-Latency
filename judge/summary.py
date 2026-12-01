@@ -120,4 +120,21 @@ def build_report(results: list, vendor_name: str, run_id: str,
             )
             report["buffering_n"] = len(pairs)
 
+    # Present only for runs that were transcribed (judge/quality.py).
+    checked = [t for t in usable_turns
+               if getattr(t, "answer_passed", None) is not None]
+    if checked:
+        report["answer_accuracy"] = round(
+            sum(1 for t in checked if t.answer_passed) / len(checked), 3
+        )
+        report["answer_n"] = len(checked)
+        # Stalls and time-to-answer exist only for turns answered correctly.
+        stalls = [t.filler_stall for t in checked if t.filler_stall is not None]
+        if stalls:
+            report["filler_stall_rate"] = round(sum(stalls) / len(stalls), 3)
+            report["filler_stall_n"] = len(stalls)
+        ttma = [t.ttma_ms for t in checked if t.ttma_ms is not None]
+        if ttma:
+            report["ttma_ms"] = _percentiles(ttma, points=(50, 95))
+
     return report

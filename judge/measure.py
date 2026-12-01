@@ -255,6 +255,10 @@ class TurnResult:
     vad_disagreement_signed_ms: float | None = None
     flags: list[str] = field(default_factory=list)
     discard_reason: str | None = None
+    answer_passed: bool | None = None
+    filler_stall: bool | None = None
+    ttma_ms: float | None = None
+    transcript: str | None = None
 
     @property
     def usable(self) -> bool:
@@ -1015,6 +1019,12 @@ def _base_from_metadata(meta: dict) -> Result:
     )
 
 
+def channel_indices(meta: dict) -> tuple[int, int]:
+    """(near, far) channel numbers of a call's recording."""
+    channels = meta.get("channel_map") or {"near": 0, "far": 1}
+    return channels.get("near", 0), channels.get("far", 1)
+
+
 def measure_call(call_dir: Path) -> Result:
     """Measure one call directory. Never raises on missing audio -- it discards."""
     call_dir = Path(call_dir)
@@ -1034,15 +1044,15 @@ def measure_call(call_dir: Path) -> Result:
 
     audio, rate = sf.read(rec, dtype="int16", always_2d=True)
 
-    channels = meta.get("channel_map") or {"near": 0, "far": 1}
     if audio.shape[1] < 2:
         base.discard_reason = "audio_missing"
         base.flags.append("recording_not_stereo")
         base.analyzer_version = ANALYZER_VERSION
         return base
 
-    near = np.ascontiguousarray(audio[:, channels.get("near", 0)])
-    far = np.ascontiguousarray(audio[:, channels.get("far", 1)])
+    near_channel, far_channel = channel_indices(meta)
+    near = np.ascontiguousarray(audio[:, near_channel])
+    far = np.ascontiguousarray(audio[:, far_channel])
 
     # Which measurement path? The mode is stamped by whatever placed the call.
     # Absent means a run recorded before modes existed, i.e. reference mode --
@@ -1109,17 +1119,24 @@ def _attach_transcript_flags(result: Result, meta: dict) -> None:
             turn.flags.append("answer_not_verified")
 
 
-def analyze_run(run_dir: Path, write: bool = True) -> list[Result]:
+def analyze_run(run_dir: Path, write: bool = True,
+                transcriber=None) -> list[Result]:
     """Measure every call in a run directory, in a stable order.
 
     Sorted by call id so repeated runs produce byte-identical output -- exit
     criterion 4 is a comparison of files, and directory iteration order is not
     guaranteed.
+
+    `transcriber` turns on answer checking (see judge/quality.py). Calls already
+    transcribed are re-scored without it.
     """
+    from .quality import score_call
+
     run_dir = Path(run_dir)
     results: list[Result] = []
     for call_dir in sorted(p for p in run_dir.iterdir() if p.is_dir()):
         result = measure_call(call_dir)
+        score_call(call_dir, result, transcriber=transcriber, save=write)
         if write:
             (call_dir / RESULT_JSON).write_text(
                 json.dumps(asdict(result), indent=2, sort_keys=True) + "\n"
