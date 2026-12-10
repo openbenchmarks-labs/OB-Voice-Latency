@@ -17,7 +17,7 @@ Benchmark order & win condition live at the root in `benchmark.yaml`.
 
 ```sh
 # Offline tests and the judge's accuracy check (no API keys)
-uv venv && uv pip install -r requirements.txt
+uv venv --python 3.12 && uv pip install -r requirements.txt
 .venv/bin/pytest
 .venv/bin/python -m judge --gate-a
 

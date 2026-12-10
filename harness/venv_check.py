@@ -58,7 +58,7 @@ def require_voice_venv() -> None:
         lines += [
             "",
             f"The runner's virtualenv is missing ({VOICE_PYTHON}). Create it:",
-            "  python3 -m venv .venv",
+            "  python3.12 -m venv .venv",
             "  .venv/bin/pip install -r requirements.txt",
         ]
     lines.append(

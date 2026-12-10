@@ -39,10 +39,12 @@ See [`data/README.md`](data/README.md) for export and manifest rebuild instructi
 
 ## Quick start
 
+The benchmark and report CLIs require Python 3.12 or newer.
+
 Run the offline tests and audio gate check (no API keys or phone calls required):
 
 ```sh
-uv venv && uv pip install -r requirements.txt
+uv venv --python 3.12 && uv pip install -r requirements.txt
 .venv/bin/pytest
 .venv/bin/python -m judge --gate-a
 ```
