@@ -15,6 +15,64 @@ def _percentiles(values: list[float], points=(50, 90, 95, 99)) -> dict:
     return {f"p{p}": round(float(np.percentile(arr, p)), 1) for p in points}
 
 
+#: Resamples for every bootstrap interval. Seeded, so a rebuilt report is
+#: byte-identical to the published one.
+BOOTSTRAP_RESAMPLES = 2000
+BOOTSTRAP_SEED = 0
+
+
+def _bootstrap_stats(calls: list[list[float]], points=(50, 95),
+                     stream: int = 0) -> np.ndarray:
+    """Percentiles of pooled turns, recomputed over call-level resamples.
+
+    Resamples CALLS, not turns. The turns of one call share a connection, a
+    warmup and an endpointer state, so they are not independent, and resampling
+    turns would make the interval too narrow. `stream` picks an independent
+    random stream, for when two tools are resampled side by side.
+    Returns shape (resamples, points).
+    """
+    calls = [c for c in calls if c]
+    rng = np.random.default_rng([BOOTSTRAP_SEED, stream])
+    out = np.empty((BOOTSTRAP_RESAMPLES, len(points)))
+    for i in range(BOOTSTRAP_RESAMPLES):
+        picked = rng.integers(0, len(calls), len(calls))
+        pooled = np.concatenate([calls[j] for j in picked])
+        out[i] = np.percentile(pooled, points)
+    return out
+
+
+def percentile_ci95(calls: list[list[float]], points=(50, 95)) -> dict:
+    """95% interval for each pooled percentile, clustered by call."""
+    if sum(1 for c in calls if c) < 2:
+        return {}
+    stats = _bootstrap_stats(calls, points)
+    lo, hi = np.percentile(stats, [2.5, 97.5], axis=0)
+    return {f"p{p}": [round(float(a), 1), round(float(b), 1)]
+            for p, a, b in zip(points, lo, hi)}
+
+
+def p50_gap_ci95(calls: list[list[float]], leader: list[list[float]]) -> dict:
+    """How far one tool's median is behind the leader's, with a 95% interval.
+
+    Each side is resampled by call, independently. That is conservative for a
+    sync_bench run, where call N of every tool shares a round and a question
+    set: pairing by call would usually narrow the interval. `tied` is true when the
+    interval includes zero, the same rule the other Openbenchmarks boards use to
+    publish a tie set rather than a single winner.
+    """
+    if sum(1 for c in calls if c) < 2 or sum(1 for c in leader if c) < 2:
+        return {}
+    ours = _bootstrap_stats(calls, (50,), stream=1)[:, 0]
+    theirs = _bootstrap_stats(leader, (50,), stream=2)[:, 0]
+    gaps = ours - theirs
+    point = (float(np.percentile(np.concatenate([c for c in calls if c]), 50))
+             - float(np.percentile(np.concatenate([c for c in leader if c]), 50)))
+    lo, hi = np.percentile(gaps, [2.5, 97.5])
+    return {"gap_ms": round(point, 1),
+            "ci95_ms": [round(float(lo), 1), round(float(hi), 1)],
+            "tied": bool(lo <= 0 <= hi)}
+
+
 def _turns_of(result) -> list:
     """Every turn of a call, including single-turn calls recorded before turns
     existed (their top-level fields are the one turn)."""
@@ -22,6 +80,13 @@ def _turns_of(result) -> list:
     if turns:
         return turns
     return [result]
+
+
+def onset_by_call(results: list) -> list[list[float]]:
+    """Usable TTFAB onsets grouped by call: the unit the bootstrap resamples."""
+    return [[t.ttfab_onset_ms for t in _turns_of(r)
+             if getattr(t, "usable", False) and t.ttfab_onset_ms is not None]
+            for r in results if r.discard_reason is None]
 
 
 def build_report(results: list, vendor_name: str, run_id: str,
@@ -85,6 +150,7 @@ def build_report(results: list, vendor_name: str, run_id: str,
         "per_turn": per_turn,
         "discards": discards,
         "ttfab_onset_ms": _percentiles(onset),
+        "ttfab_onset_ci95_ms": percentile_ci95(onset_by_call(results)),
         "ttfab_onset_n": len(onset),
         "ttfab_content_ms": _percentiles(content, points=(50, 95)),
         "ttfab_content_n": len(content),

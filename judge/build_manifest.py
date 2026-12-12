@@ -19,6 +19,8 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+from judge.summary import p50_gap_ci95
+
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 RUNS = DATA / "voice-runs"
@@ -28,6 +30,23 @@ LIVE_BENCHMARK = "https://openbenchmarks.com/voice-agent-latency"
 JSON_API = "https://openbenchmarks.com/api/benchmarks/voice-agent-latency"
 
 SCHEMA_VERSION = 1
+
+
+def onsets_by_call(run_id: str | None) -> list[list[float]]:
+    """Usable TTFAB onsets per call of one run, read from its committed
+    artifacts. Empty when the run's artifacts are not on disk."""
+    run_dir = RUNS / (run_id or "")
+    if not run_id or not run_dir.is_dir():
+        return []
+    calls = []
+    for path in sorted(run_dir.glob("call-*.json")):
+        result = json.loads(path.read_text()).get("result") or {}
+        if result.get("discard_reason") is not None:
+            continue
+        calls.append([t["ttfab_onset_ms"] for t in result.get("turns") or []
+                      if t.get("discard_reason") is None
+                      and t.get("ttfab_onset_ms") is not None])
+    return calls
 
 
 def build(generated_at: str) -> dict:
@@ -85,12 +104,30 @@ def build(generated_at: str) -> dict:
             "provider_name": entry.get("provider_name"),
             "ttfab_onset_p50_ms": onset.get("p50"),
             "ttfab_onset_p95_ms": onset.get("p95"),
+            "ttfab_onset_ci95_ms": report.get("ttfab_onset_ci95_ms"),
             "cost_per_billed_minute": cost.get("cost_per_billed_minute"),
             "cost_currency": cost.get("currency"),
             "turns_usable": report.get("turns_usable"),
             "turn_attempts": report.get("turn_attempts"),
             "latest_run_id": entry.get("run_id"),
         })
+
+    # A rank says which median is lower, not whether the runs can tell the two
+    # apart. Every row is compared with #1; the rows whose gap interval
+    # includes zero form the tie set.
+    # tied_with_previous catches ties further down (#3 vs #4), which a
+    # comparison with #1 alone cannot.
+    if leaderboard:
+        onsets = [onsets_by_call(row["latest_run_id"]) for row in leaderboard]
+        for i, row in enumerate(leaderboard):
+            gap = ({"gap_ms": 0.0, "ci95_ms": [0.0, 0.0], "tied": True}
+                   if i == 0 and onsets[0]
+                   else p50_gap_ci95(onsets[i], onsets[0]))
+            row["p50_gap_to_leader_ms"] = gap.get("gap_ms")
+            row["p50_gap_to_leader_ci95_ms"] = gap.get("ci95_ms")
+            row["tied_with_leader"] = gap.get("tied")
+            row["tied_with_previous"] = (
+                None if i == 0 else p50_gap_ci95(onsets[i], onsets[i - 1]).get("tied"))
 
     return {
         "schema_version": SCHEMA_VERSION,
