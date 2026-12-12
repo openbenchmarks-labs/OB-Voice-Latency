@@ -95,6 +95,33 @@ def test_manifest_marks_the_tie_set(tmp_path, monkeypatch):
     assert board["close"]["tied_with_leader"] is True
     assert board["slow"]["tied_with_leader"] is False
     assert board["slow"]["p50_gap_to_leader_ci95_ms"][0] > 0
+    assert board["fast"]["tied_with_previous"] is None
+    assert board["close"]["tied_with_previous"] is True
+    assert board["slow"]["tied_with_previous"] is False
+
+
+def test_manifest_finds_a_tie_below_the_leader(tmp_path, monkeypatch):
+    """#2 and #3 tied with each other, both clearly behind #1."""
+    data = tmp_path / "data"
+    runs = data / "voice-runs"
+    vendors = {"a": _calls(1000, seed=1), "b": _calls(1400, seed=2),
+               "c": _calls(1410, seed=2)}
+    snapshot = {"vendors": {}}
+    for slug, calls in vendors.items():
+        (runs / f"bench-{slug}").mkdir(parents=True)
+        for i, onsets in enumerate(calls):
+            _artifact(runs / f"bench-{slug}", i, onsets)
+        snapshot["vendors"][slug] = {"run_id": f"bench-{slug}", "report": {
+            "ttfab_onset_ms": {"p50": float(np.percentile(np.concatenate(calls), 50))}}}
+    (data / "latest-voice.json").write_text(json.dumps(snapshot))
+    monkeypatch.setattr(build_manifest, "ROOT", tmp_path)
+    monkeypatch.setattr(build_manifest, "DATA", data)
+    monkeypatch.setattr(build_manifest, "RUNS", runs)
+
+    board = {row["provider_slug"]: row for row in build_manifest.build("t")["leaderboard"]}
+
+    assert board["c"]["tied_with_leader"] is False
+    assert board["c"]["tied_with_previous"] is True
 
 
 def test_manifest_without_artifacts_leaves_gap_empty(tmp_path, monkeypatch):
@@ -109,3 +136,4 @@ def test_manifest_without_artifacts_leaves_gap_empty(tmp_path, monkeypatch):
     row = build_manifest.build("t")["leaderboard"][0]
     assert row["tied_with_leader"] is None
     assert row["p50_gap_to_leader_ci95_ms"] is None
+    assert row["tied_with_previous"] is None

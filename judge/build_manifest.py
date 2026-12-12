@@ -115,15 +115,19 @@ def build(generated_at: str) -> dict:
     # A rank says which median is lower, not whether the runs can tell the two
     # apart. Every row is compared with #1; the rows whose gap interval
     # includes zero form the tie set.
+    # tied_with_previous catches ties further down (#3 vs #4), which a
+    # comparison with #1 alone cannot.
     if leaderboard:
-        leader = onsets_by_call(leaderboard[0]["latest_run_id"])
-        for row in leaderboard:
+        onsets = [onsets_by_call(row["latest_run_id"]) for row in leaderboard]
+        for i, row in enumerate(leaderboard):
             gap = ({"gap_ms": 0.0, "ci95_ms": [0.0, 0.0], "tied": True}
-                   if row["rank"] == 1 and leader
-                   else p50_gap_ci95(onsets_by_call(row["latest_run_id"]), leader))
+                   if i == 0 and onsets[0]
+                   else p50_gap_ci95(onsets[i], onsets[0]))
             row["p50_gap_to_leader_ms"] = gap.get("gap_ms")
             row["p50_gap_to_leader_ci95_ms"] = gap.get("ci95_ms")
             row["tied_with_leader"] = gap.get("tied")
+            row["tied_with_previous"] = (
+                None if i == 0 else p50_gap_ci95(onsets[i], onsets[i - 1]).get("tied"))
 
     return {
         "schema_version": SCHEMA_VERSION,
